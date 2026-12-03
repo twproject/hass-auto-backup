@@ -37,9 +37,12 @@ class MonitorTests(IsolatedAsyncioTestCase):
         return ctl
 
     async def tick(self, ctl):
-        with patch(
-            "custom_components.auto_backup.control.dt_util.now", return_value=NOW
-        ), patch("custom_components.auto_backup.control.due_slots", return_value=[]):
+        with (
+            patch(
+                "custom_components.auto_backup.control.dt_util.now", return_value=NOW
+            ),
+            patch("custom_components.auto_backup.control.due_slots", return_value=[]),
+        ):
             await ctl.tick(None)
 
     async def test_recovery_is_confirmed_and_never_notified(self):
@@ -111,3 +114,4 @@ class MonitorTests(IsolatedAsyncioTestCase):
         before = dict(ctl.entry.options["policy"])
         await self.tick(ctl)
         self.assertEqual(ctl.entry.options["policy"], before)
+
