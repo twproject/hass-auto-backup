@@ -214,12 +214,7 @@ class BackupControl:
             else:
                 elapsed = (now - dt_util.parse_datetime(since)).total_seconds()
                 if elapsed >= (300 if health == "empty" else 900):
-                    await self.alert_once(
-                        "nas_problem:" + now.date().isoformat(),
-                        "NAS backup monitoring reports a persistent problem ("
-                        + health
-                        + "). Check Auto Backup.",
-                    )
+                    await self.confirm_nas_problem(now, problems)
         elif self.alerts.pop("nas_problem_since", None) is not None:
             await self.save()
         last = (
@@ -243,6 +238,67 @@ class BackupControl:
                 "missing:" + now.date().isoformat(),
                 "No recent successful backup. Check Auto Backup.",
             )
+
+    async def confirm_nas_problem(self, now, problems):
+        """A cached hourly error is not proof of an ongoing NAS problem."""
+        probe = self.alerts.get("nas_problem_probe_at")
+        if probe and (now - dt_util.parse_datetime(probe)).total_seconds() < 300:
+            return
+        self.alerts["nas_problem_probe_at"] = now.isoformat()
+        await self.save()
+        before = dict(self.manager.nas_status)
+        try:
+            await self.manager._nas.check(notify=False)
+        except HomeAssistantError:
+            # NasBackupManager publishes a sanitized stage and exception class.
+            pass
+        status = self.manager.nas_status
+        health = status.get("status")
+        key = "nas_problem:" + now.date().isoformat()
+        recovered = health in {"ok", "verified", "stale"}
+        if not recovered and health not in problems:
+            return  # An operation started or a check is still pending.
+
+        detail = status.get("last_error") or before.get("last_error") or ""
+        stage, _, error_type = str(detail).partition(": ")
+        # Never put raw exception messages, paths or credentials in notifications.
+        if stage not in {"check", "copy", "verify", "retention"}:
+            stage = "check"
+        if not error_type.replace("_", "").isalnum():
+            error_type = ""
+        detail = stage + (": " + error_type if error_type else "")
+        if recovered or key not in self.alerts:
+            self.history.append(
+                {
+                    "id": uuid4().hex,
+                    "kind": "check",
+                    "actor": "monitor",
+                    "status": "success" if recovered else "error",
+                    "started_at": now.isoformat(),
+                    "ended_at": dt_util.now().isoformat(),
+                    "nas_status": health,
+                    "previous_nas_status": before.get("status"),
+                    "error": None if recovered else detail,
+                    "previous_error": detail if recovered else None,
+                }
+            )
+            self.history = self.history[-100:]
+        if recovered:
+            self.alerts.pop("nas_problem_since", None)
+            self.alerts.pop("nas_problem_probe_at", None)
+            await self.save()
+            self.changed()
+            return
+        await self.save()
+        self.changed()
+        await self.alert_once(
+            key,
+            "NAS backup monitoring confirmed a problem after a new check ("
+            + str(health)
+            + "; "
+            + detail
+            + "). Check Auto Backup operation log.",
+        )
 
     async def alert_once(self, key, message):
         if key in self.alerts:
