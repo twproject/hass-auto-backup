@@ -114,4 +114,3 @@ class MonitorTests(IsolatedAsyncioTestCase):
         before = dict(ctl.entry.options["policy"])
         await self.tick(ctl)
         self.assertEqual(ctl.entry.options["policy"], before)
-
